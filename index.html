@@ -334,11 +334,15 @@
   <main id="app"></main>
 
   <footer>
-    <span>Lokal gespeichert in diesem Browser.</span>
+    <span id="storeNote">Lokal gespeichert in diesem Browser.</span>
     <button id="resetBtn" onclick="resetAll()">Alles zurücksetzen</button>
+    <div id="syncState" style="margin-top:8px;font-size:11px;color:var(--mint)"></div>
   </footer>
 </div>
 
+<!-- Firebase (optional – für geräteübergreifende Live-Speicherung) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 /* ================= Daten ================= */
 const TEAM_NAMES = [
@@ -357,7 +361,19 @@ const blank = () => ({
   view: "settings"
 });
 
-let S = load() || blank();
+/* Struktur reparieren (die Cloud entfernt leere/null-Werte beim Speichern) */
+function normalize(s){
+  const b = blank();
+  if(!s || typeof s!=="object") s = b;
+  if(typeof s.title!=="string") s.title = b.title;
+  if(!Array.isArray(s.players)) s.players = b.players;
+  s.ko = Object.assign({}, b.ko, s.ko || {});
+  for(const k in b.ko){ s.ko[k] = Object.assign({sh:null,sa:null}, s.ko[k] || {}); }
+  if(typeof s.view!=="string") s.view = "settings";
+  return s;
+}
+
+let S = normalize(load() || blank());
 
 /* ================= Zugang ================= */
 const PASSWORD = "penis";
@@ -387,8 +403,65 @@ function renderLock(){
 }
 
 /* ================= Persistenz (fehlertolerant) ================= */
-function save(){ try{ localStorage.setItem("vicky_tt", JSON.stringify(S)); }catch(e){} }
+function save(){ try{ localStorage.setItem("vicky_tt", JSON.stringify(S)); }catch(e){} scheduleCloudSave(); }
 function load(){ try{ const r=localStorage.getItem("vicky_tt"); return r?JSON.parse(r):null; }catch(e){ return null; } }
+
+/* ================= Cloud-Sync (optional, geräteübergreifend) =================
+   Trag unten deine Firebase-Konfiguration ein, damit sich der komplette
+   Spielstand live zwischen allen Geräten synchronisiert.
+   Felder leer lassen = alles bleibt rein lokal wie bisher.            */
+const FIREBASE_CONFIG = {
+  apiKey: "",
+  authDomain: "",
+  databaseURL: "",
+  projectId: ""
+};
+const ROOM = "vicky";   // gemeinsamer Turnier-Raum (für getrennte Turniere ändern)
+
+let cloudRef = null, applyingRemote = false, cloudTimer = null;
+const cloudOn = () => !!(FIREBASE_CONFIG && FIREBASE_CONFIG.databaseURL);
+
+/* nur der geteilte Teil – die Ansicht (view) bleibt pro Gerät */
+const shared = o => { const {view, ...rest} = o; return rest; };
+/* Firebase speichert keine null/undefined – dieselbe Form lokal nachbilden */
+function prune(v){
+  if(Array.isArray(v)) return v.map(prune);
+  if(v && typeof v==="object"){
+    const o={}; for(const k in v){ if(v[k]!==null && v[k]!==undefined) o[k]=prune(v[k]); } return o;
+  }
+  return v;
+}
+function deepEqual(a,b){
+  if(a===b) return true;
+  if(a && b && typeof a==="object" && typeof b==="object"){
+    const ka=Object.keys(a), kb=Object.keys(b);
+    if(ka.length!==kb.length) return false;
+    return ka.every(k=>deepEqual(a[k], b[k]));
+  }
+  return false;
+}
+function pushCloud(){ if(cloudRef && !applyingRemote){ cloudRef.set(prune(shared(S))).catch(()=>{}); } }
+function scheduleCloudSave(){
+  if(!cloudRef || applyingRemote) return;
+  clearTimeout(cloudTimer); cloudTimer = setTimeout(pushCloud, 400);
+}
+function initCloud(){
+  if(!cloudOn() || typeof firebase==="undefined") return;
+  try{
+    firebase.initializeApp(FIREBASE_CONFIG);
+    cloudRef = firebase.database().ref("tournaments/"+ROOM);
+    cloudRef.on("value", snap=>{
+      const remote = snap.val();
+      if(!remote){ pushCloud(); return; }              // Raum noch leer -> aktuellen Stand hochladen
+      if(deepEqual(remote, prune(shared(S)))) return;  // identisch / eigenes Echo -> ignorieren
+      applyingRemote = true;
+      S = normalize(Object.assign({}, remote, { view: S.view }));
+      save(); render();
+      applyingRemote = false;
+    }, ()=>{ /* Zugriff verweigert o.ä. – läuft still lokal weiter */ });
+    render();   // Sync-Status anzeigen
+  }catch(e){ console.warn("Cloud-Sync nicht aktiv:", e); }
+}
 
 /* ================= Hilfen ================= */
 const $ = id => document.getElementById(id);
@@ -488,6 +561,9 @@ function render(){
   else app.innerHTML = viewFinals();
   renderLock();
   const rb=$("resetBtn"); if(rb) rb.disabled = !unlocked;
+  const live = cloudOn() && cloudRef;
+  const sn=$("storeNote"); if(sn) sn.textContent = live ? "Geräteübergreifend gespeichert (Live-Sync)." : "Lokal gespeichert in diesem Browser.";
+  const ss=$("syncState"); if(ss) ss.textContent = live ? "● Live-Sync aktiv – alle Geräte teilen sich diesen Stand" : "";
 }
 
 function viewSettings(){
@@ -703,6 +779,7 @@ function resetAll(){
 
 /* ================= Start ================= */
 render();
+initCloud();
 </script>
 </body>
 </html>
